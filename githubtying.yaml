@@ -1,0 +1,80 @@
+name: pytest
+
+on:
+  workflow_dispatch:
+    inputs:
+      service:
+        description: 'Service to run tests for (e.g., admirals or channels)'
+        required: true
+        default: 'admirals'  #this we can change
+      suite:
+        description: 'Test suite to run'
+        required: false
+        default: ''
+      test:
+        description: 'Specific test to run'
+        required: false
+        default: ''
+
+  pull_request:
+    branches:
+      - main
+    types:
+      - opened
+      - reopened
+      - synchronize
+      - labeled
+
+jobs:
+  pytest:
+    if: contains(join(github.event.pull_request.labels.*.name, ','), 'api:')
+    runs-on: ubuntu-latest
+
+    env:
+      NOTIFY_SLACK: 0 #only the necessary env variables are added here
+
+    steps:
+      - name: Assign app_env
+        run: |
+          labels="$(gh api repos/GrexIt/$REPO_NAME/pulls/$PULL_REQUEST_NUMBER --jq '.labels.[] | select(.name | startswith("api:")) | .name')"
+          echo "APP_ENV=${labels#*:}" >> "$GITHUB_ENV"
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO_NAME: ${{ github.event.repository.name }}
+          PULL_REQUEST_NUMBER: ${{ github.event.pull_request.number }}
+
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          repository: GrexIt/api-s.h.i.e.l.d
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Setup python
+        uses: actions/setup-python@v4
+        with:
+          python-version: "3.10"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install poetry
+          poetry install --no-root
+
+      - name: Determine Test Configuration
+        id: determine-config #lets add all the services here
+        run: |
+          if [ "${{ github.event.inputs.service }}" = "channels" ]; then
+            echo "TEST_CONF=tests/channels/channels.yaml" >> "$GITHUB_ENV"
+          else
+            echo "TEST_CONF=tests/admirals/admirals.yaml" >> "$GITHUB_ENV" 
+          fi
+
+      - name: Run Pytest
+        run: |
+          if [ "${{ github.event.inputs.suite }}" ]; then
+            poetry run pytest --conf ${{ env.TEST_CONF }} --suite ${{ github.event.inputs.suite }}
+          elif [ "${{ github.event.inputs.test }}" ]; then
+            poetry run pytest --conf ${{ env.TEST_CONF }} --spec ${{ github.event.inputs.test }}
+          else
+            poetry run pytest --conf ${{ env.TEST_CONF }}
+          fi

@@ -1,0 +1,110 @@
+name: pytest2024
+
+on:
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: 'Specific Test suite to run'
+        required: false
+        default: ''
+      test:
+        description: 'Specific Test to run'
+        required: false
+        default: ''
+
+  pull_request:
+    branches:
+      - main
+    types:
+      - opened
+      - reopened
+      - synchronize
+      - labeled
+
+jobs:
+  pytest:
+    if: contains(join(github.event.pull_request.labels.*.name, ','), 'api:')
+    runs-on: ubuntu-latest
+
+    env:
+      NOTIFY_SLACK: 0
+      CHANNELS_RT_1: "YEGF0CuWk+LC7q3f15E3/HhKrnE19KzRBdvNuXCHvzhFoTsA+8+SATznLzUlD1QRCmnf37+86JMShEBpztv6Ggs6XhjsTQGqzwFT7xlfLpqwZ0DW9CYrSimGMbsQT+xHA5LpPd3yNEG5+hvVR9Vo/fZfOShph75Jx5Ev4DLzWIo="
+
+    steps:
+      - name: Assign app_env from the label
+        run: |
+          echo "Fetching labels for repo: ${{ github.repository }} and PR: ${{ github.event.pull_request.number }}"
+          labels=$(gh api repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }} --jq '.labels.[] | select(.name | startswith("api:")) | .name')
+          if [ -z "$labels" ]; then
+            echo "No 'api:' labels found"
+            exit 1
+          fi
+          echo "Found label: $labels"
+          echo "APP_ENV=${labels#*:}" >> "$GITHUB_ENV"
+        env:
+          GITHUB_TOKEN: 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
+
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          repository: GrexIt/api-s.h.i.e.l.d
+          token: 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
+
+      - name: List directory contents for debugging
+        run: ls -la
+
+      - name: Setup Python
+        uses: actions/setup-python@v4
+        with:
+          python-version: "3.10"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install poetry
+          poetry install --no-root
+      - name: Determine the service from repository
+        id: determine-config
+        run: |
+          case "${{ github.repository }}" in 
+            GrexIt/channels|GrexIt/qa-poc|GrexIt/channels-ui|GrexIt/chat-widget|GrexIt/hiver-chatwoot)
+              echo "TEST_CONF=tests/channels/channels.yaml" >> "$GITHUB_ENV"
+              ;;
+            GrexIt/web|GrexIt/extension|GrexIt/automations|GrexIt/analytics)
+              echo "TEST_CONF=tests/admirals/admirals.yaml" >> "$GITHUB_ENV"
+              ;;
+            *)
+              echo "TEST_CONF=tests/admirals/admirals.yaml" >> "$GITHUB_ENV"
+              ;;
+          esac
+      - name: Print Debug Info
+        run: |
+          echo "Repository: ${{ github.repository }}"
+          echo "Owner: ${{ github.repository_owner }}"
+      - name: Check QA Team
+        id: check-qa
+        run: |
+          org_name=$(echo ${{ github.repository }} | cut -d'/' -f1)
+          echo "Organization: $org_name"
+          team_members=$(gh api orgs/${org_name}/teams/qa-writer/members --jq '.[].login')
+          if echo "${team_members}" | grep -q "${{ github.actor }}"; then
+            echo "QA_AUTHORIZED=true" >> "$GITHUB_ENV"
+          else
+            echo "QA_AUTHORIZED=false" >> "$GITHUB_ENV"
+          fi
+        env:
+          GITHUB_TOKEN: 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
+
+      - name: Run Pytest
+        run: |
+          if [ "${{ env.QA_AUTHORIZED }}" == "true" ]; then
+            if [ "${{ github.event.inputs.suite }}" ]; then
+              poetry run pytest --conf ${{ env.TEST_CONF }} --suite ${{ github.event.inputs.suite }}
+            elif [ "${{ github.event.inputs.test }}" ]; then
+              poetry run pytest --conf ${{ env.TEST_CONF }} --spec ${{ github.event.inputs.test }}
+            else
+              poetry run pytest --conf ${{ env.TEST_CONF }}
+            fi
+          else
+            poetry run pytest --conf ${{ env.TEST_CONF }}
+          fi
